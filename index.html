@@ -32,7 +32,7 @@ const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const STATUS = ['🟡待處理','🟠待出貨','🔵已出貨','🟢已完成','🔴已取消','⚪退款／退貨'];
 const NAMES = ['待處理','待出貨','已出貨','已完成','已取消','退款／退貨'];
 const OPEN = ['待處理','待出貨'];
-const CARR = ['7-11','全家','萊爾富','宅配','其他'];
+const CARR = ['蝦皮','7-11','全家','萊爾富','宅配','其他'];
 const nt = n => 'NT$' + Math.round(n || 0).toLocaleString('zh-TW');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let S = { orders: [], admin: false, q: '', f: 'open' };
