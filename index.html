@@ -25,8 +25,8 @@ dialog input,dialog select,dialog textarea{width:100%}.g2{display:grid;grid-temp
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script>
 // ▼ 填入 Supabase → Project Settings → API 的值（anon key 可公開，安全由 RLS 把關）
-const SUPABASE_URL = 'https://zjrpcockuvorkwbgyomw.supabase.co';
-const SUPABASE_KEY = 'sb_publishable_R0ENQqd2Sqhe0kFTD0LnsA_qAWK6gdB';
+const SUPABASE_URL = 'https://你的專案.supabase.co';
+const SUPABASE_KEY = '你的 anon public key';
 const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const STATUS = ['🟡待處理','🟠待出貨','🔵已出貨','🟢已完成','🔴已取消','⚪退款／退貨'];
@@ -38,6 +38,22 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 let S = { orders: [], pay: [], admin: false, q: '', f: 'open' };
 const $ = s => document.querySelector(s);
 
+const SHIP_DAYS = 15;   // 下單後幾個工作天內要出貨
+const HOLIDAYS = [];    // 額外休假日，例如 '2027-01-01'
+function addWorkdays(ds, n) {
+  const d = new Date(ds + 'T00:00:00');
+  while (n > 0) {
+    d.setDate(d.getDate() + 1);
+    const k = d.getDay();
+    if (k !== 0 && k !== 6 && !HOLIDAYS.includes(d.toLocaleDateString('sv-SE'))) n--;
+  }
+  return d.toLocaleDateString('sv-SE');
+}
+function fillAuto(L) {
+  L.forEach(o => { if (!o.ship_deadline && o.order_date && OPEN.includes(o.status)) { o.ship_deadline = addWorkdays(o.order_date, SHIP_DAYS); o._auto = true; } });
+  return L;
+}
+function autoDeadline() { const od = $('#f_order_date').value; if (od) $('#f_ship_deadline').value = addWorkdays(od, SHIP_DAYS); }
 function daysLeft(o) {
   if (!o.ship_deadline) return null;
   const t = new Date(); t.setHours(0, 0, 0, 0);
@@ -66,7 +82,7 @@ async function boot() {
     const { data, error } = await db.rpc('shared_orders', { t: tk });
     if (error || !data || !data.length) { $('#app').innerHTML = '<p style="text-align:center;margin-top:30vh" class="m">分享連結無效、已關閉，或目前沒有訂單</p>'; return; }
     const pr = await db.rpc('shared_payments', { t: tk });
-    S.pay = pr.data || []; S.orders = data; return render();
+    S.pay = pr.data || []; S.orders = fillAuto(data); return render();
   }
   const { data: { session } } = await db.auth.getSession();
   if (!session) return loginView();
@@ -86,7 +102,7 @@ async function login() {
 async function load() {
   const { data, error } = await db.from('orders').select('*').is('deleted_at', null).order('ship_deadline', { ascending: true, nullsFirst: false });
   if (error) return alert(error.message);
-  S.orders = data;
+  S.orders = fillAuto(data);
   const pr = await db.from('vendor_payments').select('*').order('paid_on', { ascending: false });
   S.pay = pr.data || []; render();
 }
@@ -116,7 +132,7 @@ function render() {
 function row(o) {
   const a = S.admin;
   return `<div class="o"><div class="row"><h3>${o.starred ? '⭐ ' : ''}${esc(o.product_name)} ×${o.qty}</h3><span>${badge(o)}</span></div>
-  <div class="m">#${esc(o.order_no)} ${o.spec ? '｜' + esc(o.spec) : ''} ｜截止 ${esc(o.ship_deadline || '—')} ｜${esc(o.carrier || '')} ${esc(o.tracking_no || '')}</div>
+  <div class="m">#${esc(o.order_no)} ${o.spec ? '｜' + esc(o.spec) : ''} ｜截止 ${esc(o.ship_deadline || '—')}${o._auto ? '（自動）' : ''} ｜${esc(o.carrier || '')} ${esc(o.tracking_no || '')}</div>
   <div class="row"><span>${nt(o.total_price)} <span class="m">總成本 ${nt(o.total_cost)}｜手續費 ${nt(o.extra_fee)}</span> ${(a || S.shared) ? '<b style="color:var(--p)">利潤 ' + nt(profit(o)) + '</b>' : ''}</span>
   ${a ? `<select onchange="setStatus('${o.id}',this.value)">${NAMES.map(n => `<option ${n === o.status ? 'selected' : ''}>${n}</option>`).join('')}</select>` : `<span class="tag">${esc(o.status)}</span>`}</div>
   ${o.note ? `<div class="m">📝 ${esc(o.note)}</div>` : ''}
@@ -158,14 +174,14 @@ function openForm(id, copy) {
   <label>商品圖片網址</label><input id="f_image_url" value="${v('image_url')}">
   <div class="g2"><div><label>數量</label><input id="f_qty" type="number" value="${o.qty ?? 1}"></div><div><label>手續費／其他費用（整筆訂單，非單件）</label><input id="f_extra_fee" type="number" value="${o.extra_fee ?? 0}"></div>
   <div><label>單件成本</label><input id="f_unit_cost" type="number" value="${o.unit_cost ?? 0}"></div><div><label>單件售價</label><input id="f_unit_price" type="number" value="${o.unit_price ?? 0}"></div>
-  <div><label>下單日期</label><input id="f_order_date" type="date" value="${o.order_date || new Date().toISOString().slice(0, 10)}"></div><div><label>出貨截止日</label><input id="f_ship_deadline" type="date" value="${v('ship_deadline')}"></div>
+  <div><label>下單日期</label><input id="f_order_date" type="date" onchange="if(!$('#f_ship_deadline').value)autoDeadline()" value="${o.order_date || new Date().toISOString().slice(0, 10)}"></div><div><label>出貨截止日 <a href="#" onclick="autoDeadline();return false" style="color:var(--p)">自動算 ${SHIP_DAYS} 個工作天</a></label><input id="f_ship_deadline" type="date" value="${v('ship_deadline')}"></div>
   <div><label>物流方式</label><select id="f_carrier">${CARR.map(c => `<option ${c === o.carrier ? 'selected' : ''}>${c}</option>`).join('')}</select></div><div><label>物流單號</label><input id="f_tracking_no" value="${v('tracking_no')}"></div></div>
   <label>備註</label><textarea id="f_note">${v('note')}</textarea>
   <p class="m" id="calc"></p>
   <div class="row"><button onclick="$('#dlg').close()">取消</button><button class="pri" onclick="save('${copy ? '' : id || ''}')">儲存</button></div>`;
   const calc = () => { const g = k => +$('#f_' + k).value || 0, p = g('unit_price') * g('qty'), c = g('unit_cost') * g('qty'), pr = p - c - g('extra_fee');
     $('#calc').textContent = `總成本 ${nt(c)}｜總售價 ${nt(p)}｜利潤 ${nt(pr)}｜利潤率 ${p ? (pr / p * 100).toFixed(1) : 0}%`; };
-  $('#dlg').oninput = calc; calc(); $('#dlg').showModal();
+  $('#dlg').oninput = calc; calc(); if (!o.ship_deadline) autoDeadline(); $('#dlg').showModal();
 }
 async function save(id) {
   const g = k => $('#f_' + k).value, n = k => +g(k) || 0;
