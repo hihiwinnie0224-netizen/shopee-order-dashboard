@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>蝦皮訂單管理</title>
+<style>
+:root{--p:#8b6fd6;--pl:#f1ecfb;--bg:#f7f7fa;--tx:#26242f;--mu:#7a7787;--bd:#e5e2ee}
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,"Noto Sans TC",sans-serif;background:var(--bg);color:var(--tx)}
+header{background:#fff;border-bottom:1px solid var(--bd);padding:12px 16px;display:flex;justify-content:space-between;align-items:center;position:sticky;top:0;z-index:5}
+h1{font-size:17px;margin:0;color:var(--p)}main{max-width:900px;margin:0 auto;padding:16px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:14px}
+.card{background:#fff;border:1px solid var(--bd);border-radius:12px;padding:12px;cursor:pointer}
+.card b{display:block;font-size:20px;color:var(--p)}.card span{font-size:12px;color:var(--mu)}
+.bar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+input,select,textarea,button{font:inherit;padding:9px 10px;border:1px solid var(--bd);border-radius:10px;background:#fff}
+.bar input{flex:1;min-width:140px}button{cursor:pointer}.pri{background:var(--p);color:#fff;border-color:var(--p)}
+.o{background:#fff;border:1px solid var(--bd);border-radius:12px;padding:12px;margin-bottom:10px}
+.o h3{margin:0 0 4px;font-size:15px}.m{color:var(--mu);font-size:13px}.row{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px}
+.tag{background:var(--pl);border-radius:20px;padding:2px 10px;font-size:12px}
+dialog{border:none;border-radius:14px;width:min(520px,94vw);padding:16px}dialog label{display:block;font-size:12px;color:var(--mu);margin-top:8px}
+dialog input,dialog select,dialog textarea{width:100%}.g2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#login{max-width:340px;margin:20vh auto;background:#fff;padding:20px;border-radius:14px;border:1px solid var(--bd)}#login input{width:100%;margin:6px 0}
+.fab{position:fixed;right:18px;bottom:18px;border-radius:50%;width:54px;height:54px;font-size:26px;padding:0;box-shadow:0 4px 12px #0003}
+</style></head><body>
+<div id="app"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script>
+// ▼ 填入 Supabase → Project Settings → API 的值（anon key 可公開，安全由 RLS 把關）
+const SUPABASE_URL = 'https://你的專案.supabase.co';
+const SUPABASE_KEY = '你的 anon public key';
+const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+const STATUS = ['🟡待處理','🟠待出貨','🔵已出貨','🟢已完成','🔴已取消','⚪退款／退貨'];
+const NAMES = ['待處理','待出貨','已出貨','已完成','已取消','退款／退貨'];
+const OPEN = ['待處理','待出貨'];
+const CARR = ['7-11','全家','萊爾富','宅配','其他'];
+const nt = n => 'NT$' + Math.round(n || 0).toLocaleString('zh-TW');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let S = { orders: [], admin: false, q: '', f: 'open' };
+const $ = s => document.querySelector(s);
+
+function daysLeft(o) {
+  if (!o.ship_deadline) return null;
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  return Math.round((new Date(o.ship_deadline + 'T00:00:00') - t) / 864e5);
+}
+function badge(o) {
+  if (!OPEN.includes(o.status)) return '';
+  const d = daysLeft(o); if (d === null) return '';
+  return d < 0 ? `🚨 逾期 ${-d} 天` : d === 0 ? '🔴 今天截止' : d === 1 ? '🟠 剩 1 天' : d <= 3 ? `🟡 剩 ${d} 天` : `🟢 剩 ${d} 天`;
+}
+const profit = o => o.total_price - o.total_cost - (o.extra_fee || 0);
+const FILTERS = {
+  open: o => OPEN.includes(o.status), all: () => true,
+  today: o => OPEN.includes(o.status) && daysLeft(o) === 0,
+  soon: o => OPEN.includes(o.status) && daysLeft(o) !== null && daysLeft(o) <= 3 && daysLeft(o) >= 0,
+  late: o => OPEN.includes(o.status) && daysLeft(o) !== null && daysLeft(o) < 0,
+  shipped: o => o.status === '已出貨',
+  done: o => o.status === '已完成', archived: o => o.archived
+};
+
+async function boot() {
+  const { data: { session } } = await db.auth.getSession();
+  if (!session) return loginView();
+  const { data: p } = await db.from('profiles').select('role').eq('id', session.user.id).single();
+  S.admin = p?.role === 'admin';
+  await load();
+}
+function loginView() {
+  $('#app').innerHTML = `<div id="login"><h1>蝦皮訂單管理</h1>
+  <input id="em" type="email" placeholder="Email"><input id="pw" type="password" placeholder="密碼">
+  <button class="pri" style="width:100%" onclick="login()">登入</button></div>`;
+}
+async function login() {
+  const { error } = await db.auth.signInWithPassword({ email: $('#em').value, password: $('#pw').value });
+  error ? alert('登入失敗：' + error.message) : boot();
+}
+async function load() {
+  const { data, error } = await db.from('orders').select('*').is('deleted_at', null).order('ship_deadline', { ascending: true, nullsFirst: false });
+  if (error) return alert(error.message);
+  S.orders = data; render();
+}
+function render() {
+  const O = S.orders.filter(o => !o.archived || S.f === 'archived');
+  const open = O.filter(FILTERS.open);
+  const m = new Date().toISOString().slice(0, 7);
+  const mo = O.filter(o => (o.order_date || '').startsWith(m));
+  const card = (k, n, l) => `<div class="card" onclick="S.f='${k}';render()"><b>${n}</b><span>${l}</span></div>`;
+  const q = S.q.toLowerCase();
+  const list = O.filter(FILTERS[S.f]).filter(o => !q || [o.order_no, o.product_name, o.spec, o.tracking_no, o.note].join(' ').toLowerCase().includes(q));
+  $('#app').innerHTML = `<header><h1>🛍️ 蝦皮訂單管理 ${S.admin ? '' : '<span class="tag">唯讀</span>'}</h1>
+  <span>${S.admin ? '<button onclick="exportCsv()">匯出 CSV</button> ' : ''}<button onclick="db.auth.signOut().then(boot)">登出</button></span></header>
+  <main><div class="cards">
+  ${card('open', open.length, '📦 尚未出貨')}${card('today', O.filter(FILTERS.today).length, '🔴 今日需出貨')}
+  ${card('soon', O.filter(FILTERS.soon).length, '🟡 3 日內')}${card('late', O.filter(FILTERS.late).length, '🚨 已逾期')}
+  ${card('all', O.length, '總訂單')}${S.admin ? card('all', nt(O.reduce((a, o) => a + profit(o), 0)), '預估總利潤') : ''}
+  ${S.admin ? card('all', nt(mo.reduce((a, o) => a + profit(o), 0)) , '本月利潤（' + mo.length + ' 筆）') : ''}</div>
+  <div class="bar"><input placeholder="搜尋訂單編號／商品／規格／物流單號／備註" value="${esc(S.q)}" oninput="S.q=this.value;render();this.focus()">
+  <select onchange="S.f=this.value;render()">${[['open','未出貨'],['today','今日出貨'],['soon','3 日內'],['late','已逾期'],['shipped','已出貨'],['done','已完成'],['archived','封存'],['all','全部']].map(([k, v]) => `<option value="${k}" ${S.f === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+  ${list.map(row).join('') || '<p class="m">沒有符合的訂單</p>'}</main>
+  ${S.admin ? '<button class="pri fab" onclick="openForm()">＋</button>' : ''}<dialog id="dlg"></dialog>`;
+}
+function row(o) {
+  const a = S.admin;
+  return `<div class="o"><div class="row"><h3>${o.starred ? '⭐ ' : ''}${esc(o.product_name)} ×${o.qty}</h3><span>${badge(o)}</span></div>
+  <div class="m">#${esc(o.order_no)} ${o.spec ? '｜' + esc(o.spec) : ''} ｜截止 ${esc(o.ship_deadline || '—')} ｜${esc(o.carrier || '')} ${esc(o.tracking_no || '')}</div>
+  <div class="row"><span>${nt(o.total_price)} <span class="m">成本 ${nt(o.total_cost)}</span> ${a ? '<b style="color:var(--p)">利潤 ' + nt(profit(o)) + '</b>' : ''}</span>
+  ${a ? `<select onchange="setStatus('${o.id}',this.value)">${NAMES.map(n => `<option ${n === o.status ? 'selected' : ''}>${n}</option>`).join('')}</select>` : `<span class="tag">${esc(o.status)}</span>`}</div>
+  ${o.note ? `<div class="m">📝 ${esc(o.note)}</div>` : ''}
+  ${a ? `<div class="row"><span><button onclick="openForm('${o.id}')">編輯</button> <button onclick="openForm('${o.id}',1)">複製</button> <button onclick="toggle('${o.id}','starred',${!o.starred})">⭐</button> <button onclick="toggle('${o.id}','archived',${!o.archived})">${o.archived ? '取消封存' : '封存'}</button></span><button onclick="del('${o.id}')">刪除</button></div>` : ''}</div>`;
+}
+async function setStatus(id, status) {
+  const u = { status }; if (status === '已出貨') u.shipped_at = new Date().toISOString().slice(0, 10);
+  const { error } = await db.from('orders').update(u).eq('id', id); error ? alert(error.message) : load();
+}
+async function toggle(id, k, v) { const { error } = await db.from('orders').update({ [k]: v }).eq('id', id); error ? alert(error.message) : load(); }
+async function del(id) { if (confirm('確定刪除？（軟刪除，資料庫仍保留）')) { await db.from('orders').update({ deleted_at: new Date().toISOString() }).eq('id', id); load(); } }
+
+function openForm(id, copy) {
+  const o = S.orders.find(x => x.id === id) || {};
+  const v = k => esc(copy && k === 'order_no' ? '' : o[k] ?? '');
+  $('#dlg').innerHTML = `<h3>${id && !copy ? '編輯' : '新增'}訂單</h3>
+  <label>蝦皮訂單編號</label><input id="f_order_no" value="${v('order_no')}">
+  <label>商品名稱</label><input id="f_product_name" value="${v('product_name')}">
+  <label>規格</label><input id="f_spec" value="${v('spec')}">
+  <label>商品圖片網址</label><input id="f_image_url" value="${v('image_url')}">
+  <div class="g2"><div><label>數量</label><input id="f_qty" type="number" value="${o.qty ?? 1}"></div><div><label>其他費用（運費/手續費/折扣）</label><input id="f_extra_fee" type="number" value="${o.extra_fee ?? 0}"></div>
+  <div><label>單件成本</label><input id="f_unit_cost" type="number" value="${o.unit_cost ?? 0}"></div><div><label>單件售價</label><input id="f_unit_price" type="number" value="${o.unit_price ?? 0}"></div>
+  <div><label>下單日期</label><input id="f_order_date" type="date" value="${o.order_date || new Date().toISOString().slice(0, 10)}"></div><div><label>出貨截止日</label><input id="f_ship_deadline" type="date" value="${v('ship_deadline')}"></div>
+  <div><label>物流方式</label><select id="f_carrier">${CARR.map(c => `<option ${c === o.carrier ? 'selected' : ''}>${c}</option>`).join('')}</select></div><div><label>物流單號</label><input id="f_tracking_no" value="${v('tracking_no')}"></div></div>
+  <label>備註</label><textarea id="f_note">${v('note')}</textarea>
+  <p class="m" id="calc"></p>
+  <div class="row"><button onclick="$('#dlg').close()">取消</button><button class="pri" onclick="save('${copy ? '' : id || ''}')">儲存</button></div>`;
+  const calc = () => { const g = k => +$('#f_' + k).value || 0, p = g('unit_price') * g('qty'), c = g('unit_cost') * g('qty'), pr = p - c - g('extra_fee');
+    $('#calc').textContent = `總成本 ${nt(c)}｜總售價 ${nt(p)}｜利潤 ${nt(pr)}｜利潤率 ${p ? (pr / p * 100).toFixed(1) : 0}%`; };
+  $('#dlg').oninput = calc; calc(); $('#dlg').showModal();
+}
+async function save(id) {
+  const g = k => $('#f_' + k).value, n = k => +g(k) || 0;
+  const rec = { order_no: g('order_no').trim(), product_name: g('product_name').trim(), spec: g('spec'), image_url: g('image_url'), qty: n('qty') || 1,
+    unit_cost: n('unit_cost'), unit_price: n('unit_price'), extra_fee: n('extra_fee'), order_date: g('order_date') || null, ship_deadline: g('ship_deadline') || null,
+    carrier: g('carrier'), tracking_no: g('tracking_no'), note: g('note') };
+  if (!rec.order_no || !rec.product_name) return alert('請填訂單編號與商品名稱');
+  const { error } = id ? await db.from('orders').update(rec).eq('id', id) : await db.from('orders').insert(rec);
+  if (error) return alert(error.code === '23505' ? '⚠️ 訂單編號重複，請確認是否已新增過' : error.message);
+  $('#dlg').close(); load();
+}
+function exportCsv() {
+  const cols = ['order_no', 'product_name', 'spec', 'qty', 'unit_cost', 'unit_price', 'total_cost', 'total_price', 'extra_fee', 'order_date', 'ship_deadline', 'shipped_at', 'carrier', 'tracking_no', 'status', 'note'];
+  const csv = [cols, ...S.orders.map(o => cols.map(c => '"' + String(o[c] ?? '').replace(/"/g, '""') + '"'))].map(r => r.join(',')).join('\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv' }));
+  a.download = '蝦皮訂單_' + new Date().toISOString().slice(0, 10) + '.csv'; a.click();
+}
+boot();
+</script></body></html>
