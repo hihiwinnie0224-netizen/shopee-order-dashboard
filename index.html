@@ -25,8 +25,8 @@ dialog input,dialog select,dialog textarea{width:100%}.g2{display:grid;grid-temp
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script>
 // ▼ 填入 Supabase → Project Settings → API 的值（anon key 可公開，安全由 RLS 把關）
-const SUPABASE_URL = 'https://zjrpcockuvorkwbgyomw.supabase.co';
-const SUPABASE_KEY = 'sb_publishable_R0ENQqd2Sqhe0kFTD0LnsA_qAWK6gdB';
+const SUPABASE_URL = 'https://你的專案.supabase.co';
+const SUPABASE_KEY = '你的 anon public key';
 const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const STATUS = ['🟡待處理','🟠待出貨','🔵已出貨','🟢已完成','🔴已取消','⚪退款／退貨'];
@@ -55,7 +55,8 @@ const FILTERS = {
   soon: o => OPEN.includes(o.status) && daysLeft(o) !== null && daysLeft(o) <= 3 && daysLeft(o) >= 0,
   late: o => OPEN.includes(o.status) && daysLeft(o) !== null && daysLeft(o) < 0,
   shipped: o => o.status === '已出貨',
-  done: o => o.status === '已完成', archived: o => o.archived
+  done: o => o.status === '已完成', archived: o => o.archived,
+  unpaid: o => o.status !== '已取消' && (+o.paid_to_vendor || 0) < o.total_cost
 };
 
 async function boot() {
@@ -88,6 +89,7 @@ async function load() {
 }
 function render() {
   const full = S.admin || S.shared;
+  const sum = (L, k) => L.filter(o => o.status !== '已取消').reduce((a, o) => a + (+o[k] || 0), 0);
   const O = S.orders.filter(o => !o.archived || S.f === 'archived');
   const open = O.filter(FILTERS.open);
   const m = new Date().toISOString().slice(0, 7);
@@ -100,10 +102,10 @@ function render() {
   <main><div class="cards">
   ${card('open', open.length, '📦 尚未出貨')}${card('today', O.filter(FILTERS.today).length, '🔴 今日需出貨')}
   ${card('soon', O.filter(FILTERS.soon).length, '🟡 3 日內')}${card('late', O.filter(FILTERS.late).length, '🚨 已逾期')}
-  ${card('all', O.length, '總訂單')}${full ? card('all', nt(O.reduce((a, o) => a + profit(o), 0)), '預估總利潤') : ''}
+  ${card('all', O.length, '總訂單')}${full ? card('all', nt(sum(O, 'total_cost')), '總成本') + card('all', nt(sum(O, 'paid_to_vendor')), '已付廠商') + card('unpaid', nt(sum(O, 'total_cost') - sum(O, 'paid_to_vendor')), '尚欠廠商') : ''}${full ? card('all', nt(O.reduce((a, o) => a + profit(o), 0)), '預估總利潤') : ''}
   ${full ? card('all', nt(mo.reduce((a, o) => a + profit(o), 0)) , '本月利潤（' + mo.length + ' 筆）') : ''}</div>
   <div class="bar"><input placeholder="搜尋訂單編號／商品／規格／物流單號／備註" value="${esc(S.q)}" oninput="S.q=this.value;render();this.focus()">
-  <select onchange="S.f=this.value;render()">${[['open','未出貨'],['today','今日出貨'],['soon','3 日內'],['late','已逾期'],['shipped','已出貨'],['done','已完成'],['archived','封存'],['all','全部']].map(([k, v]) => `<option value="${k}" ${S.f === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+  <select onchange="S.f=this.value;render()">${[['open','未出貨'],['today','今日出貨'],['soon','3 日內'],['late','已逾期'],['shipped','已出貨'],['done','已完成'],['archived','封存'],['unpaid','未付清'],['all','全部']].map(([k, v]) => `<option value="${k}" ${S.f === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
   ${list.map(row).join('') || '<p class="m">沒有符合的訂單</p>'}</main>
   ${S.admin ? '<button class="pri fab" onclick="openForm()">＋</button>' : ''}<dialog id="dlg"></dialog>`;
 }
@@ -111,7 +113,7 @@ function row(o) {
   const a = S.admin;
   return `<div class="o"><div class="row"><h3>${o.starred ? '⭐ ' : ''}${esc(o.product_name)} ×${o.qty}</h3><span>${badge(o)}</span></div>
   <div class="m">#${esc(o.order_no)} ${o.spec ? '｜' + esc(o.spec) : ''} ｜截止 ${esc(o.ship_deadline || '—')} ｜${esc(o.carrier || '')} ${esc(o.tracking_no || '')}</div>
-  <div class="row"><span>${nt(o.total_price)} <span class="m">成本 ${nt(o.total_cost)}</span> ${(a || S.shared) ? '<b style="color:var(--p)">利潤 ' + nt(profit(o)) + '</b>' : ''}</span>
+  <div class="row"><span>${nt(o.total_price)} <span class="m">總成本 ${nt(o.total_cost)}｜手續費 ${nt(o.extra_fee)}｜已付廠商 ${nt(o.paid_to_vendor)}${o.total_cost - (o.paid_to_vendor || 0) > 0 ? '｜未付 ' + nt(o.total_cost - (o.paid_to_vendor || 0)) : ' ✅'}</span> ${(a || S.shared) ? '<b style="color:var(--p)">利潤 ' + nt(profit(o)) + '</b>' : ''}</span>
   ${a ? `<select onchange="setStatus('${o.id}',this.value)">${NAMES.map(n => `<option ${n === o.status ? 'selected' : ''}>${n}</option>`).join('')}</select>` : `<span class="tag">${esc(o.status)}</span>`}</div>
   ${o.note ? `<div class="m">📝 ${esc(o.note)}</div>` : ''}
   ${a ? `<div class="row"><span><button onclick="openForm('${o.id}')">編輯</button> <button onclick="openForm('${o.id}',1)">複製</button> <button onclick="toggle('${o.id}','starred',${!o.starred})">⭐</button> <button onclick="toggle('${o.id}','archived',${!o.archived})">${o.archived ? '取消封存' : '封存'}</button></span><button onclick="del('${o.id}')">刪除</button></div>` : ''}</div>`;
@@ -131,21 +133,21 @@ function openForm(id, copy) {
   <label>商品名稱</label><input id="f_product_name" value="${v('product_name')}">
   <label>規格</label><input id="f_spec" value="${v('spec')}">
   <label>商品圖片網址</label><input id="f_image_url" value="${v('image_url')}">
-  <div class="g2"><div><label>數量</label><input id="f_qty" type="number" value="${o.qty ?? 1}"></div><div><label>其他費用（運費/手續費/折扣）</label><input id="f_extra_fee" type="number" value="${o.extra_fee ?? 0}"></div>
+  <div class="g2"><div><label>數量</label><input id="f_qty" type="number" value="${o.qty ?? 1}"></div><div><label>手續費／其他費用（整筆訂單，非單件）</label><input id="f_extra_fee" type="number" value="${o.extra_fee ?? 0}"></div>
   <div><label>單件成本</label><input id="f_unit_cost" type="number" value="${o.unit_cost ?? 0}"></div><div><label>單件售價</label><input id="f_unit_price" type="number" value="${o.unit_price ?? 0}"></div>
-  <div><label>下單日期</label><input id="f_order_date" type="date" value="${o.order_date || new Date().toISOString().slice(0, 10)}"></div><div><label>出貨截止日</label><input id="f_ship_deadline" type="date" value="${v('ship_deadline')}"></div>
+  <div><label>已付廠商金額（整筆）</label><input id="f_paid_to_vendor" type="number" value="${copy ? 0 : o.paid_to_vendor ?? 0}"></div><div></div><div><label>下單日期</label><input id="f_order_date" type="date" value="${o.order_date || new Date().toISOString().slice(0, 10)}"></div><div><label>出貨截止日</label><input id="f_ship_deadline" type="date" value="${v('ship_deadline')}"></div>
   <div><label>物流方式</label><select id="f_carrier">${CARR.map(c => `<option ${c === o.carrier ? 'selected' : ''}>${c}</option>`).join('')}</select></div><div><label>物流單號</label><input id="f_tracking_no" value="${v('tracking_no')}"></div></div>
   <label>備註</label><textarea id="f_note">${v('note')}</textarea>
   <p class="m" id="calc"></p>
   <div class="row"><button onclick="$('#dlg').close()">取消</button><button class="pri" onclick="save('${copy ? '' : id || ''}')">儲存</button></div>`;
   const calc = () => { const g = k => +$('#f_' + k).value || 0, p = g('unit_price') * g('qty'), c = g('unit_cost') * g('qty'), pr = p - c - g('extra_fee');
-    $('#calc').textContent = `總成本 ${nt(c)}｜總售價 ${nt(p)}｜利潤 ${nt(pr)}｜利潤率 ${p ? (pr / p * 100).toFixed(1) : 0}%`; };
+    $('#calc').textContent = `總成本 ${nt(c)}｜總售價 ${nt(p)}｜利潤 ${nt(pr)}｜利潤率 ${p ? (pr / p * 100).toFixed(1) : 0}%｜尚欠廠商 ${nt(c - g('paid_to_vendor'))}`; };
   $('#dlg').oninput = calc; calc(); $('#dlg').showModal();
 }
 async function save(id) {
   const g = k => $('#f_' + k).value, n = k => +g(k) || 0;
   const rec = { order_no: g('order_no').trim(), product_name: g('product_name').trim(), spec: g('spec'), image_url: g('image_url'), qty: n('qty') || 1,
-    unit_cost: n('unit_cost'), unit_price: n('unit_price'), extra_fee: n('extra_fee'), order_date: g('order_date') || null, ship_deadline: g('ship_deadline') || null,
+    unit_cost: n('unit_cost'), unit_price: n('unit_price'), extra_fee: n('extra_fee'), paid_to_vendor: n('paid_to_vendor'), order_date: g('order_date') || null, ship_deadline: g('ship_deadline') || null,
     carrier: g('carrier'), tracking_no: g('tracking_no'), note: g('note') };
   if (!rec.order_no || !rec.product_name) return alert('請填訂單編號與商品名稱');
   const { error } = id ? await db.from('orders').update(rec).eq('id', id) : await db.from('orders').insert(rec);
@@ -153,7 +155,7 @@ async function save(id) {
   $('#dlg').close(); load();
 }
 function exportCsv() {
-  const cols = ['order_no', 'product_name', 'spec', 'qty', 'unit_cost', 'unit_price', 'total_cost', 'total_price', 'extra_fee', 'order_date', 'ship_deadline', 'shipped_at', 'carrier', 'tracking_no', 'status', 'note'];
+  const cols = ['order_no', 'product_name', 'spec', 'qty', 'unit_cost', 'unit_price', 'total_cost', 'total_price', 'extra_fee', 'paid_to_vendor', 'order_date', 'ship_deadline', 'shipped_at', 'carrier', 'tracking_no', 'status', 'note'];
   const csv = [cols, ...S.orders.map(o => cols.map(c => '"' + String(o[c] ?? '').replace(/"/g, '""') + '"'))].map(r => r.join(',')).join('\n');
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv' }));
   a.download = '蝦皮訂單_' + new Date().toISOString().slice(0, 10) + '.csv'; a.click();
