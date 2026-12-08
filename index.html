@@ -19,10 +19,14 @@ input,select,textarea,button{font:inherit;padding:9px 10px;border:1px solid var(
 dialog{border:none;border-radius:14px;width:min(520px,94vw);padding:16px}dialog label{display:block;font-size:12px;color:var(--mu);margin-top:8px}
 dialog input,dialog select,dialog textarea{width:100%}.g2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 #login{max-width:340px;margin:20vh auto;background:#fff;padding:20px;border-radius:14px;border:1px solid var(--bd)}#login input{width:100%;margin:6px 0}
+.drop{display:block;border:2px dashed var(--bd);border-radius:12px;padding:22px;text-align:center;cursor:pointer;color:var(--mu);margin-top:4px}.drop.on,.drop:hover{border-color:var(--p);background:var(--pl)}
+dialog.wide{width:min(720px,96vw)}.tw{overflow-x:auto;margin:6px 0 10px}table.it{width:100%;border-collapse:collapse;font-size:13px}.it th{text-align:left;color:var(--mu);font-weight:500;padding:4px 6px;border-bottom:1px solid var(--bd)}.it td{padding:6px;border-bottom:1px solid var(--bd);vertical-align:middle}.it input{width:90px}
 .fab{position:fixed;right:18px;bottom:18px;border-radius:50%;width:54px;height:54px;font-size:26px;padding:0;box-shadow:0 4px 12px #0003}
 </style></head><body>
 <div id="app"></div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/aes-js/3.1.2/index.min.js"></script>
 <script>
 // ▼ 填入 Supabase → Project Settings → API 的值（anon key 可公開，安全由 RLS 把關）
 const SUPABASE_URL = 'https://zjrpcockuvorkwbgyomw.supabase.co';
@@ -38,7 +42,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 let S = { orders: [], pay: [], admin: false, q: '', f: 'open' };
 const $ = s => document.querySelector(s);
 
-const SHIP_DAYS = 15;   // 下單後幾個工作天內要出貨
+const SHIP_DAYS = 14;   // 下單後幾個工作天內要出貨
 const HOLIDAYS = [];    // 額外休假日，例如 '2027-01-01'
 function addWorkdays(ds, n) {
   const d = new Date(ds + 'T00:00:00');
@@ -118,7 +122,7 @@ function render() {
   const q = S.q.toLowerCase();
   const list = O.filter(FILTERS[S.f]).filter(o => !q || [o.order_no, o.product_name, o.spec, o.tracking_no, o.note].join(' ').toLowerCase().includes(q));
   $('#app').innerHTML = `<header><h1>🛍️ 蝦皮訂單管理 ${S.admin ? '' : '<span class="tag">唯讀</span>'}</h1>
-  <span>${S.admin ? '<button onclick="exportCsv()">匯出 CSV</button> ' : ''}${S.shared ? '' : '<button onclick="db.auth.signOut().then(boot)">登出</button>'}</span></header>
+  <span>${S.admin ? '<button class="pri" onclick="openImport()">📥 匯入蝦皮訂單</button> <button onclick="exportCsv()">匯出 CSV</button> ' : ''}${S.shared ? '' : '<button onclick="db.auth.signOut().then(boot)">登出</button>'}</span></header>
   <main><div class="cards">
   ${card('open', open.length, '📦 尚未出貨')}${card('today', O.filter(FILTERS.today).length, '🔴 今日需出貨')}
   ${card('soon', O.filter(FILTERS.soon).length, '🟡 3 日內')}${card('late', O.filter(FILTERS.late).length, '🚨 已逾期')}
@@ -199,5 +203,231 @@ function exportCsv() {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv' }));
   a.download = '蝦皮訂單_' + new Date().toISOString().slice(0, 10) + '.csv'; a.click();
 }
+// ===== 蝦皮訂單匯入（xlsx 上傳 → 解密 → 解析 → 預覽 → 寫入）=====
+// 需要：XLSX (SheetJS，含 CFB)、aesjs
+const SHOPEE_PW_KEY = 'shopee_xlsx_pw';
+class PwError extends Error {}
+
+function sha1(m) {                                   // 純 JS SHA-1（不依賴 crypto.subtle，http / file 也能用）
+  const l = m.length, n = ((l + 8 >> 6) + 1) << 4, w = new Int32Array(n), W = new Int32Array(80);
+  for (let i = 0; i < l; i++) w[i >> 2] |= m[i] << (24 - (i & 3) * 8);
+  w[l >> 2] |= 0x80 << (24 - (l & 3) * 8); w[n - 1] = l * 8;
+  let a = 0x67452301, b = 0xefcdab89 | 0, c = 0x98badcfe | 0, d = 0x10325476, e = 0xc3d2e1f0 | 0;
+  for (let i = 0; i < n; i += 16) {
+    for (let j = 0; j < 16; j++) W[j] = w[i + j];
+    for (let j = 16; j < 80; j++) { const x = W[j - 3] ^ W[j - 8] ^ W[j - 14] ^ W[j - 16]; W[j] = x << 1 | x >>> 31; }
+    let A = a, B = b, C = c, D = d, E = e;
+    for (let j = 0; j < 80; j++) {
+      const f = j < 20 ? B & C | ~B & D : j < 40 ? B ^ C ^ D : j < 60 ? B & C | B & D | C & D : B ^ C ^ D, k = j < 20 ? 0x5a827999 : j < 40 ? 0x6ed9eba1 : j < 60 ? 0x8f1bbcdc | 0 : 0xca62c1d6 | 0;
+      const t = (A << 5 | A >>> 27) + f + E + k + W[j] | 0; E = D; D = C; C = B << 30 | B >>> 2; B = A; A = t;
+    }
+    a = a + A | 0; b = b + B | 0; c = c + C | 0; d = d + D | 0; e = e + E | 0;
+  }
+  const o = new Uint8Array(20); [a, b, c, d, e].forEach((v, i) => new DataView(o.buffer).setInt32(i * 4, v)); return o;
+}
+const cat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let p = 0; a.forEach(x => { o.set(x, p); p += x.length; }); return o; };
+const ecbDecrypt = (key, data) => {
+  const ecb = new aesjs.ModeOfOperation.ecb(key), out = new Uint8Array(data.length);
+  for (let i = 0; i + 16 <= data.length; i += 16) out.set(ecb.decrypt(data.subarray(i, i + 16)), i);
+  return out;
+};
+
+// 解開 Office「Standard Encryption」(版本 3.2 / 4.2，AES-128，蝦皮匯出檔用這種)
+async function decryptOffice(u8, password) {
+  const cfb = XLSX.CFB.read(u8, { type: 'array' });
+  const info = XLSX.CFB.find(cfb, 'EncryptionInfo'), pkg = XLSX.CFB.find(cfb, 'EncryptedPackage');
+  if (!info || !pkg) throw new Error('不是加密的 xlsx');
+  const I = Uint8Array.from(info.content), dv = new DataView(I.buffer, I.byteOffset, I.byteLength);
+  const vMaj = dv.getUint16(0, true), vMin = dv.getUint16(2, true);
+  if (vMin === 4 && vMaj === 4) throw new Error('此檔為 Agile 加密格式，暫不支援，請用 Excel 另存未加密版本');
+  const hdrSize = dv.getUint32(8, true), hdr = 12;
+  const keyBits = dv.getUint32(hdr + 16, true);
+  let p = hdr + hdrSize;                                   // EncryptionVerifier
+  const saltSize = dv.getUint32(p, true); p += 4;
+  const salt = I.slice(p, p + saltSize); p += saltSize;
+  const encVerifier = I.slice(p, p + 16); p += 16;
+  p += 4;                                                  // VerifierHashSize
+  const encVerHash = I.slice(p, p + 32);
+  const pw = new Uint8Array(password.length * 2);
+  for (let i = 0; i < password.length; i++) { pw[2 * i] = password.charCodeAt(i) & 255; pw[2 * i + 1] = password.charCodeAt(i) >> 8; }
+  let h = sha1(cat(salt, pw));
+  for (let i = 0; i < 50000; i++) { const n = new Uint8Array(4); new DataView(n.buffer).setUint32(0, i, true); h = sha1(cat(n, h)); }
+  h = sha1(cat(h, new Uint8Array(4)));
+  const b1 = new Uint8Array(64).fill(0x36), b2 = new Uint8Array(64).fill(0x5c);
+  for (let i = 0; i < 20; i++) { b1[i] ^= h[i]; b2[i] ^= h[i]; }
+  const key = cat(sha1(b1), sha1(b2)).slice(0, keyBits / 8);
+  const ver = ecbDecrypt(key, encVerifier), verHash = ecbDecrypt(key, encVerHash).slice(0, 20), chk = sha1(ver);
+  if (chk.some((v, i) => v !== verHash[i])) throw new PwError('密碼錯誤');
+  const P = Uint8Array.from(pkg.content), size = Number(new DataView(P.buffer, P.byteOffset).getBigUint64(0, true));
+  return ecbDecrypt(key, P.subarray(8)).slice(0, size);
+}
+
+async function readShopeeFile(buf, password) {
+  let u8 = new Uint8Array(buf);
+  if (u8[0] === 0xD0 && u8[1] === 0xCF) u8 = await decryptOffice(u8, password || '');
+  const wb = XLSX.read(u8, { type: 'array' });
+  const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '', raw: true });
+  return rows.map(r => Object.fromEntries(Object.entries(r).map(([k, v]) => [k.trim(), typeof v === 'string' ? v.trim() : v])));
+}
+
+const num = v => { const n = parseFloat(String(v ?? '').replace(/,/g, '')); return isNaN(n) ? 0 : n; };
+const dpart = s => (String(s || '').match(/\d{4}-\d{2}-\d{2}/) || [null])[0];
+function mapStatus(r) {
+  const s = r['訂單狀態'] || '';
+  if (/取消|不成立/.test(s)) return '已取消';
+  if (/退貨|退款/.test(s) || String(r['退貨 / 退款狀態'] || '').trim()) return '退款／退貨';
+  if (/已完成/.test(s)) return '已完成';
+  if (/運送|已出貨|待收貨|配送/.test(s)) return '已出貨';
+  if (/待出貨/.test(s)) return '待出貨';
+  return '待處理';
+}
+function mapCarrier(s) {
+  s = s || '';
+  return /7-?ELEVEN|7-11|統一/i.test(s) ? '7-11' : /全家/.test(s) ? '全家' : /萊爾富/.test(s) ? '萊爾富' : /蝦皮/.test(s) ? '蝦皮' : /宅配|黑貓|新竹|大榮/.test(s) ? '宅配' : '其他';
+}
+const costKey = (name, spec) => (name || '') + '|' + (spec || '');
+
+// rows(蝦皮每個商品一列) → 訂單記錄（每個商品一筆；多商品訂單編號加 -1、-2…，訂單層級費用依金額比例分攤）
+function shopeeToOrders(rows) {
+  const by = new Map();
+  rows.filter(r => r['訂單編號']).forEach(r => { const k = r['訂單編號']; (by.get(k) || by.set(k, []).get(k)).push(r); });
+  const out = [];
+  by.forEach((items, no) => {
+    const f = items[0], status = mapStatus(f), cancelled = status === '已取消';
+    const fee = cancelled ? 0 : num(f['成交手續費']) + num(f['其他服務費']) + num(f['金流與系統處理費']) + num(f['賣家負擔優惠券']) + num(f['賣家負擔蝦幣回饋券']);
+    const line = items.map(r => num(r['商品活動價格'] || r['商品原價']) * (num(r['數量']) || 1));
+    const tot = line.reduce((a, b) => a + b, 0) || 1;
+    let left = Math.round(fee);
+    items.forEach((r, i) => {
+      const share = i === items.length - 1 ? left : Math.round(fee * line[i] / tot); left -= share;
+      const qty = Math.max((num(r['數量']) || 1) - num(r['退貨數量']), 0) || (num(r['數量']) || 1);
+      const note = [r['買家備註'] ? '買家：' + r['買家備註'] : '', r['備註']].filter(Boolean).join('｜');
+      out.push({
+        order_no: items.length > 1 ? `${no}-${i + 1}` : no,
+        product_name: r['商品名稱'], spec: r['商品選項名稱'] || '', qty,
+        unit_price: num(r['商品活動價格'] || r['商品原價']), unit_cost: 0, extra_fee: share,
+        order_date: dpart(r['訂單成立日期']), ship_deadline: dpart(r['訂單成立日期']) ? addWorkdays(dpart(r['訂單成立日期']), SHIP_DAYS) : null,
+        shipped_at: dpart(r['實際出貨時間']), carrier: mapCarrier(r['寄送方式']),
+        tracking_no: r['包裹查詢號碼'] || '', status, note
+      });
+    });
+  });
+  return out;
+}
+
+// ===== 匯入介面 =====
+let IMP = null;
+function openImport() {
+  IMP = { file: null, orders: [], exist: {}, costs: {} };
+  const pw = (() => { try { return localStorage.getItem(SHOPEE_PW_KEY) || ''; } catch (e) { return ''; } })();
+  const d = $('#dlg'); d.oninput = null; d.classList.add('wide');
+  d.innerHTML = `<h3>匯入蝦皮訂單</h3>
+  <p class="m">到蝦皮賣家中心匯出訂單 xlsx（加密檔也可以），直接拖進來或選擇檔案。已匯入過的訂單會自動略過，可重複上傳。</p>
+  <label>xlsx 開啟密碼（沒加密可留空；僅存在這台瀏覽器）</label>
+  <input id="imp_pw" type="password" value="${esc(pw)}" autocomplete="off">
+  <label style="margin-top:10px">選擇檔案</label>
+  <label class="drop" id="drop"><input id="imp_file" type="file" accept=".xlsx" hidden>📥 點擊選檔，或把 .xlsx 拖到這裡</label>
+  <div id="imp_body"></div>
+  <div class="row"><span></span><button onclick="closeDlg()">關閉</button></div>`;
+  const dz = $('#drop'), fi = $('#imp_file');
+  fi.onchange = () => { const f = fi.files[0]; fi.value = ''; f && impLoad(f); };
+  $('#imp_pw').onchange = () => IMP.file && impLoad(IMP.file);
+  dz.ondragover = e => { e.preventDefault(); dz.classList.add('on'); };
+  dz.ondragleave = () => dz.classList.remove('on');
+  dz.ondrop = e => { e.preventDefault(); dz.classList.remove('on'); e.dataTransfer.files[0] && impLoad(e.dataTransfer.files[0]); };
+  d.showModal();
+}
+function closeDlg() { const d = $('#dlg'); d.classList.remove('wide'); d.close(); }
+async function impLoad(file) {
+  IMP.file = file; const body = $('#imp_body'), pw = $('#imp_pw').value;
+  body.innerHTML = '<p class="m">⏳ 解密與解析中…（約 2 秒）</p>';
+  try {
+    const rows = await readShopeeFile(await file.arrayBuffer(), pw);
+    if (!rows.length || !rows[0]['訂單編號']) throw new Error('看不到「訂單編號」欄位，這不像是蝦皮訂單匯出檔');
+    try { localStorage.setItem(SHOPEE_PW_KEY, pw); } catch (e) {}
+    IMP.orders = shopeeToOrders(rows);
+    // 查已存在的訂單（含已軟刪除）
+    const nos = IMP.orders.map(o => o.order_no); IMP.exist = {};
+    for (let i = 0; i < nos.length; i += 100) {
+      const { data, error } = await db.from('orders').select('order_no,status,deleted_at').in('order_no', nos.slice(i, i + 100));
+      if (error) throw error; data.forEach(x => IMP.exist[x.order_no] = x);
+    }
+    // 成本記憶：同商品＋規格最近一筆有成本的訂單
+    const past = {}; S.orders.filter(o => +o.unit_cost > 0).sort((a, b) => (a.order_date || '') < (b.order_date || '') ? -1 : 1)
+      .forEach(o => past[costKey(o.product_name, o.spec)] = +o.unit_cost);
+    IMP.costs = {}; IMP.orders.forEach(o => { const k = costKey(o.product_name, o.spec); if (!(k in IMP.costs)) IMP.costs[k] = past[k] ?? ''; });
+    impPreview();
+  } catch (e) {
+    body.innerHTML = `<p style="color:#c0392b">❌ ${e instanceof PwError ? '密碼錯誤，請確認後重新選擇檔案' : esc(e.message || e)}</p>`;
+  }
+}
+function impPreview() {
+  const O = IMP.orders, isNew = o => !IMP.exist[o.order_no];
+  const news = O.filter(isNew), skip = O.length - news.length;
+  IMP.news = news; IMP.sel = new Set(news.filter(o => o.status !== '已取消').map(o => o.order_no));
+  IMP.oc = {}; IMP.dl = {}; news.forEach(o => { IMP.oc[o.order_no] = IMP.costs[costKey(o.product_name, o.spec)]; IMP.dl[o.order_no] = o.ship_deadline || ''; });
+  IMP.cancelSync = O.filter(o => IMP.exist[o.order_no] && !IMP.exist[o.order_no].deleted_at && o.status === '已取消' && IMP.exist[o.order_no].status !== '已取消');
+  const prods = [...new Map(news.map(o => [costKey(o.product_name, o.spec), o])).values()];
+  $('#imp_body').innerHTML = `<div class="cards" style="margin:12px 0 8px">
+    <div class="card" style="cursor:default"><b>${news.length}</b><span>可匯入</span></div>
+    <div class="card" style="cursor:default"><b>${skip}</b><span>已存在（略過）</span></div>
+    <div class="card" style="cursor:default"><b id="imp_cnt">0</b><span>已勾選</span></div>
+    <div class="card" style="cursor:default"><b id="imp_profit">—</b><span>勾選訂單預估利潤</span></div></div>
+  ${prods.length ? `<p class="m" style="margin-bottom:4px">各商品統一成本（輸入後套用到該商品全部訂單，之後仍可逐筆修改）：</p>
+  ${prods.map((o, i) => `<div class="row" style="margin:4px 0"><span class="m" style="flex:1;min-width:160px">${esc(o.product_name)}${o.spec ? '｜' + esc(o.spec) : ''}</span>
+  <input type="number" min="0" step="any" style="width:100px" placeholder="單件成本" value="${IMP.costs[costKey(o.product_name, o.spec)]}" data-p="${i}"></div>`).join('')}` : ''}
+  <div class="row" style="margin:10px 0 4px"><span><button onclick="impAll(1)">全選</button> <button onclick="impAll(0)">全不選</button> <button onclick="impAll(2)">只選未填成本</button></span>
+  <input id="imp_q" placeholder="搜尋訂單編號／商品" style="flex:1;min-width:120px"></div>
+  <div class="tw" style="max-height:42vh;overflow:auto"><table class="it"><tr><th></th><th>訂單／日期</th><th>商品</th><th>售價</th><th>手續費</th><th>單件成本</th><th>利潤</th></tr>
+  ${news.map((o, i) => `<tr data-i="${i}"><td><input type="checkbox" data-s="${i}" ${IMP.sel.has(o.order_no) ? 'checked' : ''}></td>
+  <td>${esc(o.order_no)}<br><span class="m">下單 ${o.order_date || ''}${o.status === '已取消' ? ' ｜已取消' : ''}</span><br><span class="m">截止</span> <input type="date" data-d="${i}" value="${o.ship_deadline || ''}" style="padding:3px 6px;font-size:12px;width:140px"></td>
+  <td>${esc(o.product_name.slice(0, 26))}${o.product_name.length > 26 ? '…' : ''} ×${o.qty}</td><td>${nt(o.qty * o.unit_price)}</td><td>${nt(o.extra_fee)}</td>
+  <td><input type="number" min="0" step="any" data-c="${i}" value="${IMP.oc[o.order_no]}" placeholder="必填"></td><td id="pf${i}"></td></tr>`).join('')}</table></div>
+  <div class="row"><span class="m" id="imp_warn"></span><button class="pri" id="imp_go" onclick="impRun()">匯入勾選的訂單</button></div>`;
+  const B = $('#imp_body');
+  B.oninput = e => {
+    const t = e.target;
+    if (t.dataset.p !== undefined) { const p = prods[+t.dataset.p], k = costKey(p.product_name, p.spec); IMP.costs[k] = t.value;
+      news.forEach((o, i) => { if (costKey(o.product_name, o.spec) === k) { IMP.oc[o.order_no] = t.value; B.querySelector(`[data-c="${i}"]`).value = t.value; } }); }
+    else if (t.dataset.d !== undefined) IMP.dl[news[+t.dataset.d].order_no] = t.value;
+    else if (t.dataset.c !== undefined) IMP.oc[news[+t.dataset.c].order_no] = t.value;
+    else if (t.id === 'imp_q') { const q = t.value.toLowerCase(); B.querySelectorAll('tr[data-i]').forEach(tr => { const o = news[+tr.dataset.i]; tr.style.display = !q || (o.order_no + o.product_name).toLowerCase().includes(q) ? '' : 'none'; }); }
+    impUpd();
+  };
+  B.onchange = e => { const t = e.target; if (t.dataset.s !== undefined) { const no = news[+t.dataset.s].order_no; t.checked ? IMP.sel.add(no) : IMP.sel.delete(no); impUpd(); } };
+  impUpd();
+}
+function impAll(m) {
+  IMP.news.forEach((o, i) => { const on = m === 1 ? true : m === 0 ? false : (IMP.oc[o.order_no] === '' || IMP.oc[o.order_no] == null) && o.status !== '已取消';
+    on ? IMP.sel.add(o.order_no) : IMP.sel.delete(o.order_no); const cb = $('#imp_body').querySelector(`[data-s="${i}"]`); if (cb) cb.checked = on; });
+  impUpd();
+}
+function impUpd() {
+  let p = 0, miss = 0, n = 0;
+  IMP.news.forEach((o, i) => {
+    const c = IMP.oc[o.order_no], pf = o.status === '已取消' ? 0 : o.qty * o.unit_price - o.extra_fee - (+c || 0) * o.qty;
+    const el = $('#pf' + i); if (el) el.textContent = c === '' || c == null ? '—' : nt(pf);
+    if (IMP.sel.has(o.order_no)) { n++; p += pf; if (c === '' || c == null) miss++; }
+  });
+  $('#imp_cnt').textContent = n; $('#imp_profit').textContent = nt(p);
+  $('#imp_warn').textContent = miss ? `⚠️ 勾選的訂單中有 ${miss} 筆沒填成本` : '';
+  const b = $('#imp_go'); b.disabled = !n && !IMP.cancelSync.length; b.textContent = `匯入 ${n} 筆`;
+}
+async function impRun() {
+  const O = IMP.orders, news = IMP.news.filter(o => IMP.sel.has(o.order_no));
+  if (news.some(o => IMP.oc[o.order_no] === '' || IMP.oc[o.order_no] == null) && !confirm('有勾選的訂單沒填成本，會以 $0 計算利潤（之後可在訂單內編輯）。仍要匯入？')) return;
+  const btn = $('#imp_go'); btn.disabled = true; btn.textContent = '匯入中…';
+  try {
+    const recs = news.map(o => ({ order_no: o.order_no, product_name: o.product_name, spec: o.spec, image_url: '', qty: o.qty, unit_cost: +IMP.oc[o.order_no] || 0,
+      unit_price: o.unit_price, extra_fee: o.extra_fee, order_date: o.order_date, ship_deadline: IMP.dl[o.order_no] || null, carrier: o.carrier, tracking_no: o.tracking_no, note: o.note, status: o.status,
+      ...(o.shipped_at ? { shipped_at: o.shipped_at } : {}) }));
+    for (let i = 0; i < recs.length; i += 100) { const { error } = await db.from('orders').insert(recs.slice(i, i + 100)); if (error) throw error; }
+    const cs = IMP.cancelSync;
+    for (const o of cs) { const { error } = await db.from('orders').update({ status: '已取消', extra_fee: 0 }).eq('order_no', o.order_no); if (error) throw error; }
+    await load();
+    const d = $('#dlg'); d.oninput = null; d.innerHTML = `<h3>匯入完成</h3><p>✅ 已匯入 ${recs.length} 筆${cs.length ? `，同步取消 ${cs.length} 筆` : ''}。未勾選的訂單沒有匯入，下次上傳仍可再選。</p><div class="row"><span></span><button class="pri" onclick="closeDlg()">完成</button></div>`; d.showModal();
+  } catch (e) { alert('匯入失敗：' + (e.message || e)); btn.disabled = false; btn.textContent = '重試'; }
+}
+
 boot();
 </script></body></html>
