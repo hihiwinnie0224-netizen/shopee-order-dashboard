@@ -39,7 +39,7 @@ const OPEN = ['待處理','待出貨'];
 const CARR = ['蝦皮','7-11','全家','萊爾富','宅配','其他'];
 const nt = n => 'NT$' + Math.round(n || 0).toLocaleString('zh-TW');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let S = { orders: [], pay: [], admin: false, q: '', f: 'open' };
+let S = { orders: [], pay: [], ship: [], shipErr: false, admin: false, q: '', f: 'open' };
 const $ = s => document.querySelector(s);
 
 const SHIP_DAYS = 14;   // 下單後幾個工作天內要出貨
@@ -110,11 +110,13 @@ async function load() {
   if (error) return alert(error.message);
   S.orders = fillAuto(data);
   const pr = await db.from('vendor_payments').select('*').order('paid_on', { ascending: false });
-  S.pay = pr.data || []; render();
+  S.pay = pr.data || [];
+  const sh = await db.from('vendor_shipping').select('*').order('incurred_on', { ascending: false });
+  S.shipErr = !!sh.error; S.ship = sh.data || []; render();
 }
 function render() {
   const full = S.admin || S.shared;
-  const paid = S.pay.reduce((a, p) => a + (+p.amount || 0), 0);
+  const paid = S.pay.reduce((a, p) => a + (+p.amount || 0), 0), shipT = S.ship.reduce((a, p) => a + (+p.amount || 0), 0);
   const sum = (L, k) => L.filter(o => o.status !== '已取消').reduce((a, o) => a + (+o[k] || 0), 0);
   const O = S.orders.filter(o => !o.archived || S.f === 'archived');
   const open = O.filter(FILTERS.open);
@@ -128,7 +130,7 @@ function render() {
   <main><div class="cards">
   ${card('open', open.length, '📦 尚未出貨')}${card('today', O.filter(FILTERS.today).length, '🔴 今日需出貨')}
   ${card('soon', O.filter(FILTERS.soon).length, '🟡 3 日內')}${card('late', O.filter(FILTERS.late).length, '🚨 已逾期')}
-  ${card('all', O.length, '總訂單')}${full ? card('open', nt(sumS(O, OPEN, 'total_cost')), '📦 未寄出成本') + card('sent', nt(sumS(O, SENT, 'total_cost')), '🚚 已寄出成本') + '<div class="card" onclick="openPay()"><b>' + nt(paid) + '</b><span>已付廠商（點開記錄）</span></div>' + card('all', nt(sum(O, 'total_cost') - paid), '尚欠廠商') : ''}${full ? card('all', nt(O.reduce((a, o) => a + profit(o), 0)), '預估總利潤') : ''}
+  ${card('all', O.length, '總訂單')}${full ? card('open', nt(sumS(O, OPEN, 'total_cost')), '📦 未寄出成本') + card('sent', nt(sumS(O, SENT, 'total_cost')), '🚚 已寄出成本') + '<div class="card" onclick="openPay()"><b>' + nt(paid) + '</b><span>已付廠商（點開記錄）</span></div>' + '<div class="card" onclick="openShip()"><b>' + nt(shipT) + '</b><span>🚚 應付廠商運費（點開記錄）</span></div>' + card('all', nt(sum(O, 'total_cost') + shipT - paid), '尚欠廠商（含運費）') : ''}${full ? card('all', nt(O.reduce((a, o) => a + profit(o), 0)), '預估總利潤') : ''}
   ${full ? card('all', nt(mo.reduce((a, o) => a + profit(o), 0)) , '本月利潤（' + mo.length + ' 筆）') : ''}</div>
   <div class="bar"><input placeholder="搜尋訂單編號／商品／規格／物流單號／備註" value="${esc(S.q)}" oninput="S.q=this.value;render();this.focus()">
   <select onchange="S.f=this.value;render()">${[['open','未出貨'],['today','今日出貨'],['soon','3 日內'],['late','已逾期'],['sent','已寄出（含完成）'],['shipped','已出貨'],['done','已完成'],['archived','封存'],['all','全部']].map(([k, v]) => `<option value="${k}" ${S.f === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
@@ -177,6 +179,25 @@ function openPay() {
   ${S.pay.map(p => `<div class="row m"><span>${esc(p.paid_on)} ${esc(p.note || '')}</span><span>${nt(p.amount)} ${S.admin ? `<button onclick="delPay('${p.id}')">刪除</button>` : ''}</span></div>`).join('') || '<p class="m">尚無付款紀錄</p>'}
   <div class="row"><span></span><button onclick="$('#dlg').close()">關閉</button></div>`;
   $('#dlg').showModal();
+}
+function openShip() {
+  const tot = S.ship.reduce((a, p) => a + (+p.amount || 0), 0), d = $('#dlg'); d.oninput = null; d.classList.remove('wide');
+  d.innerHTML = `<h3>應付廠商運費　合計 ${nt(tot)}</h3>
+  ${S.shipErr ? '<p style="color:#c0392b" class="m">⚠️ 資料庫還沒建立 vendor_shipping 資料表，請先到 Supabase 的 SQL Editor 執行 vendor_shipping.sql</p>' : ''}
+  ${S.admin ? `<div class="g2"><div><label>運費金額</label><input id="s_amt" type="number"></div><div><label>日期</label><input id="s_date" type="date" value="${new Date().toISOString().slice(0, 10)}"></div></div><label>備註（例如：哪批貨的運費）</label><input id="s_note"><div class="row"><span></span><button class="pri" onclick="addShip()">新增運費</button></div>` : ''}
+  ${S.ship.map(p => `<div class="row m"><span>${esc(p.incurred_on || '')} ${esc(p.note || '')}</span><span>${nt(p.amount)} ${S.admin ? `<button onclick="delShip('${p.id}')">刪除</button>` : ''}</span></div>`).join('') || '<p class="m">尚無運費紀錄</p>'}
+  <div class="row"><span></span><button onclick="$('#dlg').close()">關閉</button></div>`;
+  d.showModal();
+}
+async function addShip() {
+  const amount = +$('#s_amt').value; if (!amount) return alert('請輸入金額');
+  const { error } = await db.from('vendor_shipping').insert({ amount, incurred_on: $('#s_date').value || null, note: $('#s_note').value });
+  if (error) return alert(error.message);
+  await load(); openShip();
+}
+async function delShip(id) {
+  if (!confirm('刪除這筆運費紀錄？')) return;
+  await db.from('vendor_shipping').delete().eq('id', id); await load(); openShip();
 }
 async function addPay() {
   const amount = +$('#p_amt').value; if (!amount) return alert('請輸入金額');
