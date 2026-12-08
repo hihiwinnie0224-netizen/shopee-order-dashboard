@@ -68,13 +68,15 @@ function badge(o) {
   const d = daysLeft(o); if (d === null) return '';
   return d < 0 ? `🚨 逾期 ${-d} 天` : d === 0 ? '🔴 今天截止' : d === 1 ? '🟠 剩 1 天' : d <= 3 ? `🟡 剩 ${d} 天` : `🟢 剩 ${d} 天`;
 }
+const SENT = ['已出貨', '已完成'];
+const sumS = (L, st, k) => L.filter(o => st.includes(o.status)).reduce((a, o) => a + (+o[k] || 0), 0);
 const profit = o => o.total_price - o.total_cost - (o.extra_fee || 0);
 const FILTERS = {
   open: o => OPEN.includes(o.status), all: () => true,
   today: o => OPEN.includes(o.status) && daysLeft(o) === 0,
   soon: o => OPEN.includes(o.status) && daysLeft(o) !== null && daysLeft(o) <= 3 && daysLeft(o) >= 0,
   late: o => OPEN.includes(o.status) && daysLeft(o) !== null && daysLeft(o) < 0,
-  shipped: o => o.status === '已出貨',
+  shipped: o => o.status === '已出貨', sent: o => SENT.includes(o.status),
   done: o => o.status === '已完成', archived: o => o.archived,
   unpaid: o => o.status !== '已取消' && (+o.paid_to_vendor || 0) < o.total_cost
 };
@@ -126,21 +128,38 @@ function render() {
   <main><div class="cards">
   ${card('open', open.length, '📦 尚未出貨')}${card('today', O.filter(FILTERS.today).length, '🔴 今日需出貨')}
   ${card('soon', O.filter(FILTERS.soon).length, '🟡 3 日內')}${card('late', O.filter(FILTERS.late).length, '🚨 已逾期')}
-  ${card('all', O.length, '總訂單')}${full ? card('all', nt(sum(O, 'total_cost')), '總成本') + '<div class="card" onclick="openPay()"><b>' + nt(paid) + '</b><span>已付廠商（點開記錄）</span></div>' + card('all', nt(sum(O, 'total_cost') - paid), '尚欠廠商') : ''}${full ? card('all', nt(O.reduce((a, o) => a + profit(o), 0)), '預估總利潤') : ''}
+  ${card('all', O.length, '總訂單')}${full ? card('open', nt(sumS(O, OPEN, 'total_cost')), '📦 未寄出成本') + card('sent', nt(sumS(O, SENT, 'total_cost')), '🚚 已寄出成本') + '<div class="card" onclick="openPay()"><b>' + nt(paid) + '</b><span>已付廠商（點開記錄）</span></div>' + card('all', nt(sum(O, 'total_cost') - paid), '尚欠廠商') : ''}${full ? card('all', nt(O.reduce((a, o) => a + profit(o), 0)), '預估總利潤') : ''}
   ${full ? card('all', nt(mo.reduce((a, o) => a + profit(o), 0)) , '本月利潤（' + mo.length + ' 筆）') : ''}</div>
   <div class="bar"><input placeholder="搜尋訂單編號／商品／規格／物流單號／備註" value="${esc(S.q)}" oninput="S.q=this.value;render();this.focus()">
-  <select onchange="S.f=this.value;render()">${[['open','未出貨'],['today','今日出貨'],['soon','3 日內'],['late','已逾期'],['shipped','已出貨'],['done','已完成'],['archived','封存'],['all','全部']].map(([k, v]) => `<option value="${k}" ${S.f === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+  <select onchange="S.f=this.value;render()">${[['open','未出貨'],['today','今日出貨'],['soon','3 日內'],['late','已逾期'],['sent','已寄出（含完成）'],['shipped','已出貨'],['done','已完成'],['archived','封存'],['all','全部']].map(([k, v]) => `<option value="${k}" ${S.f === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
   ${list.map(row).join('') || '<p class="m">沒有符合的訂單</p>'}</main>
   ${S.admin ? '<button class="pri fab" onclick="openForm()">＋</button>' : ''}<dialog id="dlg"></dialog>`;
 }
 function row(o) {
   const a = S.admin;
-  return `<div class="o"><div class="row"><h3>${o.starred ? '⭐ ' : ''}${esc(o.product_name)} ×${o.qty}</h3><span>${badge(o)}</span></div>
+  return `<div class="o" style="cursor:pointer" onclick="rowClick(event,'${o.id}')"><div class="row"><h3>${o.starred ? '⭐ ' : ''}${esc(o.product_name)} ×${o.qty}</h3><span>${badge(o)}</span></div>
   <div class="m">#${esc(o.order_no)} ${o.spec ? '｜' + esc(o.spec) : ''} ｜截止 ${esc(o.ship_deadline || '—')}${o._auto ? '（自動）' : ''} ｜${esc(o.carrier || '')} ${esc(o.tracking_no || '')}</div>
   <div class="row"><span>${nt(o.total_price)} <span class="m">總成本 ${nt(o.total_cost)}｜手續費 ${nt(o.extra_fee)}</span> ${(a || S.shared) ? '<b style="color:var(--p)">利潤 ' + nt(profit(o)) + '</b>' : ''}</span>
   ${a ? `<select onchange="setStatus('${o.id}',this.value)">${NAMES.map(n => `<option ${n === o.status ? 'selected' : ''}>${n}</option>`).join('')}</select>` : `<span class="tag">${esc(o.status)}</span>`}</div>
   ${o.note ? `<div class="m">📝 ${esc(o.note)}</div>` : ''}
   ${a ? `<div class="row"><span><button onclick="openForm('${o.id}')">編輯</button> <button onclick="openForm('${o.id}',1)">複製</button> <button onclick="toggle('${o.id}','starred',${!o.starred})">⭐</button> <button onclick="toggle('${o.id}','archived',${!o.archived})">${o.archived ? '取消封存' : '封存'}</button></span><button onclick="del('${o.id}')">刪除</button></div>` : ''}</div>`;
+}
+function rowClick(e, id) { if (e.target.closest('button,select,input,a')) return; openDetail(id); }
+function openDetail(id) {
+  const o = S.orders.find(x => x.id === id); if (!o) return;
+  const full = S.admin || S.shared, p = o.total_price || 0, pr = profit(o);
+  const r = (k, v) => `<div class="row" style="border-bottom:1px solid var(--bd);padding:6px 0;margin:0"><span class="m">${k}</span><span style="text-align:right;word-break:break-all">${v}</span></div>`;
+  const d = $('#dlg'); d.oninput = null; d.classList.add('wide');
+  d.innerHTML = `<h3>${o.starred ? '⭐ ' : ''}訂單明細</h3>
+  ${r('訂單編號', esc(o.order_no))}${r('狀態', esc(o.status) + ' ' + badge(o))}
+  ${r('商品', esc(o.product_name))}${o.spec ? r('規格', esc(o.spec)) : ''}${r('數量', o.qty)}
+  ${r('單件售價', nt(o.unit_price))}${r('總售價', nt(o.total_price))}
+  ${full ? r('單件成本', nt(o.unit_cost)) + r('總成本', nt(o.total_cost)) + r('手續費／其他費用', nt(o.extra_fee)) + r('利潤', '<b style="color:var(--p)">' + nt(pr) + '</b>（利潤率 ' + (p ? (pr / p * 100).toFixed(1) : 0) + '%）') : ''}
+  ${r('下單日期', esc(o.order_date || '—'))}${r('出貨截止日', esc(o.ship_deadline || '—') + (o._auto ? '（自動）' : ''))}${r('實際出貨日', esc(o.shipped_at || '—'))}
+  ${r('物流', esc(o.carrier || '—') + ' ' + esc(o.tracking_no || ''))}${r('備註', esc(o.note || '—'))}
+  ${o.image_url ? `<img src="${esc(o.image_url)}" style="max-width:100%;margin-top:8px;border-radius:8px">` : ''}
+  <div class="row" style="margin-top:12px"><span>${S.admin ? `<button onclick="closeDlg();openForm('${o.id}')">編輯</button>` : ''}</span><button class="pri" onclick="closeDlg()">關閉</button></div>`;
+  d.showModal();
 }
 async function setStatus(id, status) {
   const u = { status }; if (status === '已出貨') u.shipped_at = new Date().toISOString().slice(0, 10);
@@ -150,6 +169,7 @@ async function toggle(id, k, v) { const { error } = await db.from('orders').upda
 async function del(id) { if (confirm('確定刪除？（軟刪除，資料庫仍保留）')) { await db.from('orders').update({ deleted_at: new Date().toISOString() }).eq('id', id); load(); } }
 
 function openPay() {
+  $('#dlg').classList.remove('wide');
   const tot = S.pay.reduce((a, p) => a + (+p.amount || 0), 0);
   $('#dlg').oninput = null;
   $('#dlg').innerHTML = `<h3>已付廠商紀錄　合計 ${nt(tot)}</h3>
@@ -169,6 +189,7 @@ async function delPay(id) {
   await db.from('vendor_payments').delete().eq('id', id); await load(); openPay();
 }
 function openForm(id, copy) {
+  $('#dlg').classList.remove('wide');
   const o = S.orders.find(x => x.id === id) || {};
   const v = k => esc(copy && k === 'order_no' ? '' : o[k] ?? '');
   $('#dlg').innerHTML = `<h3>${id && !copy ? '編輯' : '新增'}訂單</h3>
