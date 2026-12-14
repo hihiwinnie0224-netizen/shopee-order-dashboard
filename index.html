@@ -78,7 +78,8 @@ const FILTERS = {
   late: o => OPEN.includes(o.status) && daysLeft(o) !== null && daysLeft(o) < 0,
   shipped: o => o.status === '已出貨', sent: o => SENT.includes(o.status),
   done: o => o.status === '已完成', archived: o => o.archived,
-  unpaid: o => o.status !== '已取消' && (+o.paid_to_vendor || 0) < o.total_cost
+  unpaid: o => o.status !== '已取消' && (+o.paid_to_vendor || 0) < o.total_cost,
+  splitpend: o => live(o) && SENT.includes(o.status) && !o.split_done, splitdone: o => live(o) && !!o.split_done
 };
 
 async function boot() {
@@ -132,10 +133,9 @@ function render() {
   <main><div class="cards">
   ${card('open', open.length, '📦 尚未出貨')}${card('today', O.filter(FILTERS.today).length, '🔴 今日需出貨')}
   ${card('soon', O.filter(FILTERS.soon).length, '🟡 3 日內')}${card('late', O.filter(FILTERS.late).length, '🚨 已逾期')}
-  ${card('all', O.length, '總訂單')}${full ? card('open', nt(sumS(O, OPEN, 'total_cost')), '📦 未寄出成本') + card('sent', nt(sumS(O, SENT, 'total_cost')), '🚚 已寄出成本') + '<div class="card" onclick="openPay()"><b>' + nt(paid) + '</b><span>已付廠商（點開記錄）</span></div>' + (S.shipNA ? '' : '<div class="card" onclick="openShip()"><b>' + nt(shipT) + '</b><span>🚚 應付廠商運費（點開記錄）</span></div>') + card('all', nt(sum(O, 'total_cost') + shipT - paid), S.shipNA ? '尚欠廠商（不含運費）' : '尚欠廠商（含運費）') : ''}${full ? card('all', nt(O.reduce((a, o) => a + profit(o), 0)), '預估總利潤') : ''}
-  ${full ? card('all', nt(mo.reduce((a, o) => a + profit(o), 0)) , '本月利潤（' + mo.length + ' 筆）') : ''}</div>
+  ${card('all', O.length, '總訂單')}${full ? card('open', nt(sumS(O, OPEN, 'total_cost')), '📦 未寄出成本') + card('sent', nt(sumS(O, SENT, 'total_cost')), '🚚 已寄出成本') + '<div class="card" onclick="openPay()"><b>' + nt(paid) + '</b><span>已付廠商（點開記錄）</span></div>' + (S.shipNA ? '' : '<div class="card" onclick="openShip()"><b>' + nt(shipT) + '</b><span>🚚 應付廠商運費（點開記錄）</span></div>') + card('all', nt(sum(O, 'total_cost') + shipT - paid), S.shipNA ? '尚欠廠商（不含運費）' : '尚欠廠商（含運費）') : ''}${full ? pcards() : ''}</div>
   <div class="bar"><input placeholder="搜尋訂單編號／商品／規格／物流單號／備註" value="${esc(S.q)}" oninput="S.q=this.value;render();this.focus()">
-  <select onchange="S.f=this.value;render()">${[['open','未出貨'],['today','今日出貨'],['soon','3 日內'],['late','已逾期'],['sent','已寄出（含完成）'],['shipped','已出貨'],['done','已完成'],['archived','封存'],['all','全部']].map(([k, v]) => `<option value="${k}" ${S.f === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+  <select onchange="S.f=this.value;render()">${[['open','未出貨'],['today','今日出貨'],['soon','3 日內'],['late','已逾期'],['sent','已寄出（含完成）'],['shipped','已出貨'],['done','已完成'],['splitpend','已出貨・未分潤'],['splitdone','已分潤'],['archived','封存'],['all','全部']].map(([k, v]) => `<option value="${k}" ${S.f === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
   ${list.map(row).join('') || '<p class="m">沒有符合的訂單</p>'}</main>
   ${S.admin ? '<button class="pri fab" onclick="openForm()">＋</button>' : ''}<dialog id="dlg"></dialog>`;
 }
@@ -143,7 +143,7 @@ function row(o) {
   const a = S.admin;
   return `<div class="o" style="cursor:pointer" onclick="rowClick(event,'${o.id}')"><div class="row"><h3>${o.starred ? '⭐ ' : ''}${esc(o.product_name)} ×${o.qty}</h3><span>${badge(o)}</span></div>
   <div class="m">#${esc(o.order_no)} ${o.spec ? '｜' + esc(o.spec) : ''} ｜截止 ${esc(o.ship_deadline || '—')}${o._auto ? '（自動）' : ''} ｜${esc(o.carrier || '')} ${esc(o.tracking_no || '')}</div>
-  <div class="row"><span>${nt(o.total_price)} <span class="m">總成本 ${nt(o.total_cost)}｜手續費 ${nt(o.extra_fee)}</span> ${(a || S.shared) ? '<b style="color:var(--p)">利潤 ' + nt(profit(o)) + '</b>' : ''}</span>
+  <div class="row"><span>${nt(o.total_price)} <span class="m">總成本 ${nt(o.total_cost)}｜手續費 ${nt(o.extra_fee)}</span> ${(a || S.shared) ? '<b style="color:var(--p)">利潤 ' + nt(profit(o)) + '</b>' + splitTag(o) : ''}</span>
   ${a ? `<select onchange="setStatus('${o.id}',this.value)">${NAMES.map(n => `<option ${n === o.status ? 'selected' : ''}>${n}</option>`).join('')}</select>` : `<span class="tag">${esc(o.status)}</span>`}</div>
   ${o.note ? `<div class="m">📝 ${esc(o.note)}</div>` : ''}
   ${a ? `<div class="row"><span><button onclick="openForm('${o.id}')">編輯</button> <button onclick="openForm('${o.id}',1)">複製</button> <button onclick="toggle('${o.id}','starred',${!o.starred})">⭐</button> <button onclick="toggle('${o.id}','archived',${!o.archived})">${o.archived ? '取消封存' : '封存'}</button></span><button onclick="del('${o.id}')">刪除</button></div>` : ''}</div>`;
@@ -158,7 +158,7 @@ function openDetail(id) {
   ${r('訂單編號', esc(o.order_no))}${r('狀態', esc(o.status) + ' ' + badge(o))}
   ${r('商品', esc(o.product_name))}${o.spec ? r('規格', esc(o.spec)) : ''}${r('數量', o.qty)}
   ${r('單件售價', nt(o.unit_price))}${r('總售價', nt(o.total_price))}
-  ${full ? r('單件成本', nt(o.unit_cost)) + r('總成本', nt(o.total_cost)) + r('手續費／其他費用', nt(o.extra_fee)) + r('利潤', '<b style="color:var(--p)">' + nt(pr) + '</b>（利潤率 ' + (p ? (pr / p * 100).toFixed(1) : 0) + '%）') : ''}
+  ${full ? r('單件成本', nt(o.unit_cost)) + r('總成本', nt(o.total_cost)) + r('手續費／其他費用', nt(o.extra_fee)) + r('利潤', '<b style="color:var(--p)">' + nt(pr) + '</b>（利潤率 ' + (p ? (pr / p * 100).toFixed(1) : 0) + '%）') + r('分潤比例（我:夥伴）', rlabel(myPct(o)) + '｜我 ' + nt(myShare(o)) + '／夥伴 ' + nt(partShare(o))) + r('分潤狀態', isSplit(o) ? '✅ 已分' + (o.split_done_on ? '（' + esc(o.split_done_on) + '）' : '') : '⏳ 未分') : ''}
   ${r('下單日期', esc(o.order_date || '—'))}${r('出貨截止日', esc(o.ship_deadline || '—') + (o._auto ? '（自動）' : ''))}${r('實際出貨日', esc(o.shipped_at || '—'))}
   ${r('物流', esc(o.carrier || '—') + ' ' + esc(o.tracking_no || ''))}${r('備註', esc(o.note || '—'))}
   ${o.image_url ? `<img src="${esc(o.image_url)}" style="max-width:100%;margin-top:8px;border-radius:8px">` : ''}
@@ -171,6 +171,79 @@ async function setStatus(id, status) {
 }
 async function toggle(id, k, v) { const { error } = await db.from('orders').update({ [k]: v }).eq('id', id); error ? alert(error.message) : load(); }
 async function del(id) { if (confirm('確定刪除？（軟刪除，資料庫仍保留）')) { await db.from('orders').update({ deleted_at: new Date().toISOString() }).eq('id', id); load(); } }
+
+// ===== 分潤（我 : 夥伴；可逐筆設比例、登記已分／未分）=====
+const NOPROFIT = ['已取消', '退款／退貨'];
+const live = o => !NOPROFIT.includes(o.status);
+const hasSplit = () => S.orders.length > 0 && ('split_my' in S.orders[0]);
+const myPct = o => o.split_my == null ? 50 : +o.split_my;
+const isSplit = o => !!o.split_done;
+const myShare = o => profit(o) * myPct(o) / 100;
+const partShare = o => profit(o) - myShare(o);
+const sumP = (L, f = profit) => L.reduce((a, o) => a + f(o), 0);
+const rlabel = p => p % 10 === 0 ? `${p / 10}:${10 - p / 10}` : `${p}:${100 - p}`;
+const RATIOS = [50, 60, 70, 40, 30];
+const ratioOpts = cur => [...new Set([...RATIOS, cur])].map(p => `<option value="${p}" ${p === cur ? 'selected' : ''}>${rlabel(p)}</option>`).join('');
+const todayS = () => new Date().toLocaleDateString('sv-SE');
+const splitTag = o => live(o) ? ` <span class="tag">分 ${rlabel(myPct(o))}｜${isSplit(o) ? '✅已分' : '⏳未分'}</span>` : '';
+function pcards() {
+  const A = S.orders.filter(live), sent = A.filter(o => SENT.includes(o.status)), opn = A.filter(o => OPEN.includes(o.status));
+  const un = A.filter(o => !isSplit(o)), dn = A.filter(isSplit), m = new Date().toLocaleDateString('sv-SE').slice(0, 7), mo = A.filter(o => (o.order_date || '').startsWith(m));
+  const c = (tab, n, l) => `<div class="card" onclick="openSplit('${tab}')"><b>${n}</b><span>${l}</span></div>`;
+  return c('pend', nt(sumP(A)), '💰 預估總利潤') + c('pend', nt(sumP(sent)), '🚚 已出貨利潤') + c('unsent', nt(sumP(opn)), '📦 未出貨利潤')
+    + c('pend', nt(sumP(un)), `🧾 未分利潤（我 ${nt(sumP(un, myShare))}）`) + c('done', nt(sumP(dn)), '✅ 已分利潤')
+    + c('pend', nt(sumP(mo)), '本月利潤（' + mo.length + ' 筆）');
+}
+function spLists() {
+  const A = S.orders.filter(live), by = (a, b) => (b.order_date || '').localeCompare(a.order_date || '');
+  return { A, sent: A.filter(o => SENT.includes(o.status)), opn: A.filter(o => OPEN.includes(o.status)),
+    pend: A.filter(o => SENT.includes(o.status) && !isSplit(o)).sort(by), unsent: A.filter(o => OPEN.includes(o.status) && !isSplit(o)).sort(by), done: A.filter(isSplit).sort(by) };
+}
+function openSplit(tab) { S.sp = { tab: tab || 'pend', sel: new Set(), ratio: 50 }; showSplit(); }
+function showSplit() { const d = $('#dlg'); d.oninput = null; d.classList.add('wide'); drawSplit(); if (!d.open) d.showModal(); }
+function drawSplit() {
+  const L = spLists(), T = S.sp.tab, list = L[T], adm = S.admin && hasSplit(), d = $('#dlg');
+  const sr = (l, X) => { const dn = X.filter(isSplit), un = X.filter(o => !isSplit(o));
+    return `<tr><td>${l}</td><td>${X.length}</td><td>${nt(sumP(X))}</td><td>${nt(sumP(dn))}</td><td><b>${nt(sumP(un))}</b></td><td>${nt(sumP(un, myShare))}</td><td>${nt(sumP(un, partShare))}</td></tr>`; };
+  const tabs = [['pend', '已出貨・未分'], ['unsent', '未出貨'], ['done', '已分']].map(([k, n]) => `<button class="${T === k ? 'pri' : ''}" onclick="spTab('${k}')">${n}（${L[k].length}）</button>`).join(' ');
+  const items = list.map(o => `<div class="row" style="border-bottom:1px solid var(--bd);padding:8px 0;margin:0">
+    <span style="display:flex;gap:8px;align-items:center;flex:1;min-width:200px">${adm ? `<input type="checkbox" style="width:auto" ${S.sp.sel.has(o.id) ? 'checked' : ''} onchange="spSel('${o.id}',this.checked)">` : ''}
+    <span>${esc(String(o.product_name || '').slice(0, 24))} ×${o.qty}<br><span class="m">#${esc(o.order_no)} ｜${esc(o.status)}${o.split_done_on ? ' ｜分於 ' + esc(o.split_done_on) : ''}</span></span></span>
+    <span style="text-align:right"><b>${nt(profit(o))}</b><br><span class="m">我 ${nt(myShare(o))}｜夥伴 ${nt(partShare(o))}</span></span>
+    ${adm ? `<select style="width:80px" onchange="spUpdate(['${o.id}'],{split_my:+this.value})">${ratioOpts(myPct(o))}</select>` : `<span class="tag">${rlabel(myPct(o))}</span>`}</div>`).join('');
+  d.innerHTML = `<h3>💰 利潤與分潤</h3>
+  <p class="m" style="margin:0 0 6px">比例＝我 : 夥伴（例如 6:4＝我拿 6 成）。不含已取消、退款／退貨訂單。</p>
+  ${S.admin && !hasSplit() ? '<p style="color:#c0392b" class="m">⚠️ 資料庫還沒有分潤欄位，請先到 Supabase 的 SQL Editor 執行 split_profit.sql，才能登記比例與已分狀態</p>' : ''}
+  <div class="tw"><table class="it"><tr><th></th><th>筆數</th><th>利潤</th><th>已分</th><th>未分</th><th>未分・我</th><th>未分・夥伴</th></tr>
+  ${sr('已出貨', L.sent)}${sr('未出貨', L.opn)}${sr('合計', L.A)}</table></div>
+  <div style="margin:8px 0">${tabs}</div>
+  ${adm && list.length ? `<div class="row" style="margin:6px 0"><span><button onclick="spAll(1)">全選</button> <button onclick="spAll(0)">全不選</button> <span class="m" id="sp_info"></span></span>
+    <span><select id="sp_ratio" style="width:80px" onchange="S.sp.ratio=+this.value">${ratioOpts(S.sp.ratio)}</select> <button onclick="spBatchRatio()">設定比例</button>
+    ${T === 'done' ? '<button onclick="spMark(0)">取消已分</button>' : '<button class="pri" onclick="spMark(1)">標記已分</button>'}</span></div>` : ''}
+  <div style="max-height:40vh;overflow:auto">${items || '<p class="m">這個分類沒有訂單</p>'}</div>
+  <div class="row"><span></span><button onclick="closeDlg()">關閉</button></div>`;
+  spInfo();
+}
+function spInfo() {
+  const el = $('#sp_info'); if (!el) return;
+  const X = S.orders.filter(o => S.sp.sel.has(o.id));
+  el.textContent = X.length ? `已選 ${X.length} 筆：利潤 ${nt(sumP(X))}｜我 ${nt(sumP(X, myShare))}｜夥伴 ${nt(sumP(X, partShare))}` : '';
+}
+function spTab(t) { S.sp.tab = t; S.sp.sel.clear(); drawSplit(); }
+function spSel(id, on) { on ? S.sp.sel.add(id) : S.sp.sel.delete(id); spInfo(); }
+function spAll(on) { spLists()[S.sp.tab].forEach(o => on ? S.sp.sel.add(o.id) : S.sp.sel.delete(o.id)); drawSplit(); }
+async function spUpdate(ids, u) {
+  if (!ids.length) return alert('請先勾選訂單');
+  const { error } = await db.from('orders').update(u).in('id', ids);
+  if (error) return alert(/split_/.test(error.message) ? '資料庫還沒有分潤欄位，請先到 Supabase SQL Editor 執行 split_profit.sql\n\n' + error.message : error.message);
+  S.sp.sel.clear(); await load(); showSplit();
+}
+function spBatchRatio() { const ids = [...S.sp.sel]; if (!ids.length) return alert('請先勾選訂單'); spUpdate(ids, { split_my: +$('#sp_ratio').value }); }
+function spMark(done) {
+  const ids = [...S.sp.sel]; if (!ids.length) return alert('請先勾選訂單');
+  if (!confirm(done ? `確定把 ${ids.length} 筆標記為「已分」？` : `確定把 ${ids.length} 筆改回「未分」？`)) return;
+  spUpdate(ids, done ? { split_done: true, split_done_on: todayS() } : { split_done: false, split_done_on: null });
+}
 
 function openPay() {
   $('#dlg').classList.remove('wide');
@@ -224,6 +297,7 @@ function openForm(id, copy) {
   <div><label>單件成本</label><input id="f_unit_cost" type="number" value="${o.unit_cost ?? 0}"></div><div><label>單件售價</label><input id="f_unit_price" type="number" value="${o.unit_price ?? 0}"></div>
   <div><label>下單日期</label><input id="f_order_date" type="date" onchange="if(!$('#f_ship_deadline').value)autoDeadline()" value="${o.order_date || new Date().toISOString().slice(0, 10)}"></div><div><label>出貨截止日 <a href="#" onclick="autoDeadline();return false" style="color:var(--p)">自動算 ${SHIP_DAYS} 個工作天</a></label><input id="f_ship_deadline" type="date" value="${v('ship_deadline')}"></div>
   <div><label>物流方式</label><select id="f_carrier">${CARR.map(c => `<option ${c === o.carrier ? 'selected' : ''}>${c}</option>`).join('')}</select></div><div><label>物流單號</label><input id="f_tracking_no" value="${v('tracking_no')}"></div></div>
+  ${hasSplit() ? `<div class="g2"><div><label>分潤比例（我 : 夥伴）</label><select id="f_split_my">${ratioOpts(o.split_my ?? 50)}</select></div><div><label>分潤狀態</label><select id="f_split_done"><option value="0">未分</option><option value="1" ${o.split_done && !copy ? 'selected' : ''}>已分</option></select></div></div>` : ''}
   <label>備註</label><textarea id="f_note">${v('note')}</textarea>
   <p class="m" id="calc"></p>
   <div class="row"><button onclick="$('#dlg').close()">取消</button><button class="pri" onclick="save('${copy ? '' : id || ''}')">儲存</button></div>`;
@@ -237,12 +311,14 @@ async function save(id) {
     unit_cost: n('unit_cost'), unit_price: n('unit_price'), extra_fee: n('extra_fee'), order_date: g('order_date') || null, ship_deadline: g('ship_deadline') || null,
     carrier: g('carrier'), tracking_no: g('tracking_no'), note: g('note') };
   if (!rec.order_no || !rec.product_name) return alert('請填訂單編號與商品名稱');
+  if (hasSplit()) { const old = S.orders.find(x => x.id === id), dn = g('split_done') === '1';
+    rec.split_my = n('split_my'); rec.split_done = dn; rec.split_done_on = dn ? (old?.split_done_on || todayS()) : null; }
   const { error } = id ? await db.from('orders').update(rec).eq('id', id) : await db.from('orders').insert(rec);
   if (error) return alert(error.code === '23505' ? '⚠️ 訂單編號重複，請確認是否已新增過' : error.message);
   $('#dlg').close(); load();
 }
 function exportCsv() {
-  const cols = ['order_no', 'product_name', 'spec', 'qty', 'unit_cost', 'unit_price', 'total_cost', 'total_price', 'extra_fee', 'order_date', 'ship_deadline', 'shipped_at', 'carrier', 'tracking_no', 'status', 'note'];
+  const cols = ['order_no', 'product_name', 'spec', 'qty', 'unit_cost', 'unit_price', 'total_cost', 'total_price', 'extra_fee', 'order_date', 'ship_deadline', 'shipped_at', 'carrier', 'tracking_no', 'status', 'split_my', 'split_done', 'split_done_on', 'note'];
   const csv = [cols, ...S.orders.map(o => cols.map(c => '"' + String(o[c] ?? '').replace(/"/g, '""') + '"'))].map(r => r.join(',')).join('\n');
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv' }));
   a.download = '蝦皮訂單_' + new Date().toISOString().slice(0, 10) + '.csv'; a.click();
